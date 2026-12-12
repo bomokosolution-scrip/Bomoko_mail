@@ -1,74 +1,61 @@
 package com.bomoko.mail
 
-import android.Manifest
 import android.accounts.AccountManager
-import android.content.pm.PackageManager
-import androidx.core.app.ActivityCompat
-import androidx.core.content.ContextCompat
+import android.app.Activity
+import android.content.Intent
 import io.flutter.embedding.android.FlutterActivity
 import io.flutter.embedding.engine.FlutterEngine
 import io.flutter.plugin.common.MethodChannel
 
 class MainActivity : FlutterActivity() {
     private val CHANNEL = "com.bomoko.mail/accounts"
-    private val PERMISSION_REQUEST_CODE = 4242
-    private var pendingResult: MethodChannel.Result? = null
+    private val CHOOSE_ACCOUNT_REQUEST_CODE = 9100
+    private var chooseAccountResult: MethodChannel.Result? = null
 
     override fun configureFlutterEngine(flutterEngine: FlutterEngine) {
         super.configureFlutterEngine(flutterEngine)
         MethodChannel(flutterEngine.dartExecutor.binaryMessenger, CHANNEL).setMethodCallHandler { call, result ->
             when (call.method) {
-                "getEmailAccounts" -> {
-                    if (hasPermission()) {
-                        result.success(readAccounts())
-                    } else {
-                        pendingResult = result
-                        ActivityCompat.requestPermissions(
-                            this,
-                            arrayOf(Manifest.permission.GET_ACCOUNTS),
-                            PERMISSION_REQUEST_CODE
-                        )
-                    }
-                }
+                "chooseAccount" -> openAccountPicker(result)
                 else -> result.notImplemented()
             }
         }
     }
 
-    private fun hasPermission(): Boolean {
-        return ContextCompat.checkSelfPermission(
-            this, Manifest.permission.GET_ACCOUNTS
-        ) == PackageManager.PERMISSION_GRANTED
+    // Depuis Android 8.0 (Oreo), AccountManager.getAccounts() ne renvoie plus
+    // les comptes Google a une app tierce : la visibilite des comptes est
+    // restreinte par le systeme pour des raisons de confidentialite, et ce
+    // meme avec la permission GET_ACCOUNTS accordee. La seule methode
+    // officielle encore fonctionnelle est le selecteur de comptes natif
+    // (boite de dialogue systeme), qui affiche tous les comptes de
+    // l'appareil et renvoie celui choisi par l'utilisateur.
+    private fun openAccountPicker(result: MethodChannel.Result) {
+        if (chooseAccountResult != null) {
+            result.error("BUSY", "Une selection est deja en cours", null)
+            return
+        }
+        chooseAccountResult = result
+        try {
+            val intent = AccountManager.newChooseAccountIntent(
+                null, null, null, null, null, null, null
+            )
+            startActivityForResult(intent, CHOOSE_ACCOUNT_REQUEST_CODE)
+        } catch (e: Exception) {
+            chooseAccountResult = null
+            result.error("NO_PICKER", "Impossible d'ouvrir le selecteur de comptes", e.message)
+        }
     }
 
-    // Lit les comptes synchronisés sur l'appareil et ne garde que ceux qui
-    // ressemblent à une adresse email, en retournant au plus les 5 derniers
-    // de la liste renvoyée par le système (AccountManager ne fournit pas de
-    // date d'ajout, donc il n'existe pas de vrai "5 derniers" chronologique).
-    private fun readAccounts(): List<String> {
-        val am = AccountManager.get(this)
-        val emails = am.accounts
-            .map { it.name }
-            .filter { it.contains("@") }
-            .distinct()
-        return if (emails.size > 5) emails.takeLast(5) else emails
-    }
-
-    override fun onRequestPermissionsResult(
-        requestCode: Int,
-        permissions: Array<out String>,
-        grantResults: IntArray
-    ) {
-        if (requestCode == PERMISSION_REQUEST_CODE) {
-            val granted = grantResults.isNotEmpty() && grantResults[0] == PackageManager.PERMISSION_GRANTED
-            if (granted) {
-                pendingResult?.success(readAccounts())
+    override fun onActivityResult(requestCode: Int, resultCode: Int, data: Intent?) {
+        super.onActivityResult(requestCode, resultCode, data)
+        if (requestCode == CHOOSE_ACCOUNT_REQUEST_CODE) {
+            if (resultCode == Activity.RESULT_OK && data != null) {
+                val name = data.getStringExtra(AccountManager.KEY_ACCOUNT_NAME)
+                chooseAccountResult?.success(name)
             } else {
-                pendingResult?.error("PERMISSION_DENIED", "Permission GET_ACCOUNTS refusée", null)
+                chooseAccountResult?.success(null)
             }
-            pendingResult = null
-        } else {
-            super.onRequestPermissionsResult(requestCode, permissions, grantResults)
+            chooseAccountResult = null
         }
     }
 }
